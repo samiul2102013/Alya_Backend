@@ -573,6 +573,32 @@ class ArabicFirstContentTests(TestCase):
         self.assertEqual(initiative.title_ar, FAKE_ARABIC)
         self.assertTrue(initiative.title.startswith('EN['))
 
+    def test_ar_to_en_force_keeps_human_english(self):
+        """`force` regenerates machine output only; human English needs force_human."""
+        from content.translation import retranslate_object
+
+        initiative = Initiative.objects.create(
+            title_ar=FAKE_ARABIC,
+            title='English written by a human',
+            slug='ar-to-en-human',
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            retranslate_object(initiative, force=True, direction='ar_to_en')
+
+        initiative.refresh_from_db()
+        self.assertEqual(initiative.title, 'English written by a human')
+
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            retranslate_object(initiative, force=True, force_human=True, direction='ar_to_en')
+
+        initiative.refresh_from_db()
+        self.assertTrue(initiative.title.startswith('EN['))
+        self.assertEqual(initiative.title_ar, FAKE_ARABIC)
+
     def test_inline_bilingual_json_is_mirrored(self):
         """Nested bilingual JSON (floating cards) gets English filled too."""
         from content.public_serializers import HomepageContentSerializer

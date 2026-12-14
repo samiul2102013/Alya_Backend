@@ -438,9 +438,11 @@ def retranslate_object(instance, force: bool = False, force_human: bool = False,
         has_en = _has_text(en_value)
 
         if direction == "ar_to_en":
-            # Arabic is the source. Only generate the English the engine owns,
-            # or fill a blank one.
-            if has_ar and (not has_en or force or force_human):
+            # Arabic is the source. Fill a blank English side, and regenerate
+            # existing English only when the engine produced it (or the caller
+            # explicitly forces human text to be replaced).
+            en_is_machine = registry.get(_en_registry_key(en_field), False)
+            if has_ar and (not has_en or (en_is_machine and force) or force_human):
                 clear_translation_cache(ar_value, "ar", "en")
                 translated = translate_text(ar_value, source="ar", target="en")
                 if _has_text(translated) and translated != ar_value:
@@ -449,7 +451,8 @@ def retranslate_object(instance, force: bool = False, force_human: bool = False,
                     registry[_en_registry_key(en_field)] = True
         elif direction == "en_to_ar":
             # Legacy English-first direction.
-            if has_en and (not _has_text(ar_value) or force or force_human):
+            ar_is_machine = registry.get(ar_field, False)
+            if has_en and (not _has_text(ar_value) or (ar_is_machine and force) or force_human):
                 clear_translation_cache(en_value, "en", "ar")
                 translated = translate_text(en_value, source="en", target="ar")
                 if _has_text(translated) and translated != en_value:
