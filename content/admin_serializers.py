@@ -33,6 +33,11 @@ class AdminArMachineFlagMixin:
     # default `<snake(base)>_ar` convention.
     AR_FIELD_OVERRIDES = {}
 
+    # Field whose (translated) English value seeds the URL slug on create.
+    # Arabic titles slugify to nothing, so the slug is derived after the
+    # English has been generated instead of falling back to "item".
+    SLUG_SOURCE_FIELD: str | None = None
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._make_bilingual_fields_optional()
@@ -82,12 +87,32 @@ class AdminArMachineFlagMixin:
     def create(self, validated_data):
         instance = super().create(validated_data)
         self._sync_translations(instance)
+        self._refresh_slug(instance)
         return instance
 
     def update(self, instance, validated_data):
         instance = super().update(instance, validated_data)
         self._sync_translations(instance)
         return instance
+
+    def _refresh_slug(self, instance) -> None:
+        """Re-derive the URL slug from the translated English source.
+
+        Arabic-first records are inserted before their English exists, so the
+        initial slug falls back to "item" (Arabic does not slugify to ASCII).
+        Once the English has been generated the slug becomes readable.
+        """
+        source_field = getattr(self, 'SLUG_SOURCE_FIELD', None)
+        model = getattr(getattr(self, 'Meta', None), 'model', None)
+        if not source_field or model is None or not hasattr(instance, 'slug'):
+            return
+        value = str(getattr(instance, source_field, '') or '').strip()
+        if not value:
+            return
+        new_slug = unique_slug(model, value, instance_pk=instance.pk)
+        if new_slug and new_slug != instance.slug:
+            instance.slug = new_slug
+            model.objects.filter(pk=instance.pk).update(slug=new_slug)
 
     def _payload_key_for_field(self, default_key: str, model_field: str) -> str:
         """The payload key that carries `model_field` (falls back to `default_key`)."""
@@ -119,10 +144,9 @@ class AdminArMachineFlagMixin:
 
         return data
 
-        return data
-
 
 class ShortAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
+    SLUG_SOURCE_FIELD = 'video_title'
     id = serializers.UUIDField(source='pk', read_only=True)
     videoTitle = serializers.CharField(source='video_title', required=False, allow_blank=True)
     videoTitleAr = serializers.CharField(source='video_title_ar', required=False, allow_blank=True)
@@ -169,6 +193,7 @@ class ShortAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer)
 
 
 class NewsAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
+    SLUG_SOURCE_FIELD = 'article_title'
     id = serializers.UUIDField(source='pk', read_only=True)
     articleTitle = serializers.CharField(source='article_title', required=False, allow_blank=True)
     articleTitleAr = serializers.CharField(source='article_title_ar', required=False, allow_blank=True)
@@ -224,6 +249,7 @@ class NewsAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
 
 
 class InitiativeAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
+    SLUG_SOURCE_FIELD = 'title'
     id = serializers.UUIDField(source='pk', read_only=True)
     titleAr = serializers.CharField(source='title_ar', required=False, allow_blank=True)
     subtitleAr = serializers.CharField(source='subtitle_ar', required=False, allow_blank=True)
@@ -283,6 +309,7 @@ class InitiativeAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerial
 
 
 class ConsultationAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
+    SLUG_SOURCE_FIELD = 'session_title'
     id = serializers.UUIDField(source='pk', read_only=True)
     sessionTitle = serializers.CharField(source='session_title', required=False, allow_blank=True)
     sessionTitleAr = serializers.CharField(source='session_title_ar', required=False, allow_blank=True)
@@ -347,6 +374,7 @@ class ConsultationAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSeri
 
 
 class EmirateAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
+    SLUG_SOURCE_FIELD = 'emirates_name'
     id = serializers.UUIDField(source='pk', read_only=True)
     emiratesName = serializers.CharField(source='emirates_name', required=False, allow_blank=True)
     emiratesNameAr = serializers.CharField(source='emirates_name_ar', required=False, allow_blank=True)

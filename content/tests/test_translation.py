@@ -524,7 +524,8 @@ class ArabicFirstContentTests(TestCase):
         from content.admin_serializers import InitiativeAdminSerializer
 
         with mock.patch(
-            'content.translation._call_providers', side_effect=self._fake_en
+            'content.translation._call_providers',
+            side_effect=lambda text, source='ar', target='en': 'Marriage Support Program',
         ):
             serializer = InitiativeAdminSerializer(data={
                 'titleAr': FAKE_ARABIC,
@@ -535,10 +536,11 @@ class ArabicFirstContentTests(TestCase):
             serializer.save()
 
         initiative = serializer.instance
-        self.assertNotEqual(initiative.slug, 'initiative')
-        self.assertTrue(initiative.title.startswith('EN['))
-        self.assertTrue(initiative.subtitle.startswith('EN['))
+        self.assertTrue(initiative.title.startswith('Marriage Support Program'))
+        self.assertTrue(initiative.subtitle.startswith('Marriage Support Program'))
         self.assertEqual(initiative.title_ar, FAKE_ARABIC)
+        # The slug is derived from the generated English, not the "item" fallback.
+        self.assertEqual(initiative.slug, 'marriage-support-program')
 
     def test_human_english_is_never_overwritten(self):
         from content.public_serializers import HomepageContentSerializer
