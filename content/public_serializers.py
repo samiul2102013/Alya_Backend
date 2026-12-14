@@ -1,3 +1,4 @@
+import logging
 import re
 
 from django.db.models import Q
@@ -6,7 +7,9 @@ from rest_framework import serializers
 
 from .models import AboutContent, Category, Consultation, ContactContent, Emirate, FooterContent, HomepageContent, Initiative, MediaItem, NewsArticle, PagePresentation, Short
 from .models import ABOUT_SECTION_KEYS, CONTACT_SECTION_KEYS, FOOTER_SECTION_KEYS, HOME_SECTION_KEYS, SHORTS_SECTION_KEYS, NEWS_SECTION_KEYS, INITIATIVES_SECTION_KEYS, CONSULTATION_SECTION_KEYS, EMIRATES_SECTION_KEYS, _canonical_visibility
-from .translation import _is_arabic, get_translated, is_machine_generated, persist_translation, translate_text
+from .translation import _is_arabic, get_translated, is_english_machine_generated, is_machine_generated, persist_translation, translate_text
+
+logger = logging.getLogger(__name__)
 
 
 def _tr(obj, en_field: str, ar_field: str) -> str:
@@ -25,48 +28,61 @@ def _snake(name: str) -> str:
 
 
 class ArMachineFlagMixin:
-    """Adds `<key>IsMachine` flags next to Arabic payload keys (additive).
+    """Bidirectional bilingual filler + `<key>IsMachine` flags.
 
-    For every string payload key ending in `Ar` whose model Arabic field
-    exists, exposes whether the Arabic value was machine-generated. When
-    PERSIST_BLANK_AR is True (singleton page content), blank Arabic keys are
-    also translated from their English sibling and persisted on the fly.
+    Arabic is the canonical source for this platform: when the admin authors
+    only Arabic, the English payload keys are generated from it, persisted on
+    the record and flagged machine-generated. English-first content still gets
+    its Arabic generated — the engine is symmetric and never overwrites text a
+    human authored.
+
+    The sync runs before serialization so every value the response exposes
+    (including the hand-written ``get_*Ar`` methods) reads the filled record.
     """
 
     PERSIST_BLANK_AR = False
     AR_FIELD_OVERRIDES = {}
 
+    def _sync_bilingual_content(self, instance) -> None:
+        from .translation import sync_missing_translations
+
+        try:
+            sync_missing_translations(instance)
+        except Exception:
+            # A provider outage must never break the public API: the serializer
+            # then simply returns whatever the database already holds.
+            logger.warning('translation sync failed for %s', type(instance).__name__, exc_info=True)
+
+    def _add_machine_flags(self, instance, data: dict) -> None:
+        from .models import TRANSLATABLE_FIELDS
+
+        key_by_source: dict = {}
+        for name, field in self.fields.items():
+            source = getattr(field, 'source', None) or name
+            key_by_source.setdefault(source, name)
+
+        for en_field, ar_field in TRANSLATABLE_FIELDS.get(type(instance).__name__, []):
+            en_key = key_by_source.get(en_field)
+            if not en_key:
+                continue
+            ar_key = self._ar_payload_key(en_key, ar_field)
+            if ar_key not in data:
+                continue
+            data[en_key + 'IsMachine'] = is_english_machine_generated(instance, en_field)
+            data[ar_key + 'IsMachine'] = is_machine_generated(instance, ar_field)
+
+    def _ar_payload_key(self, en_key: str, ar_field: str) -> str:
+        """The payload key that carries `ar_field` (usually `enKey` + 'Ar')."""
+        default = en_key + 'Ar'
+        for name, field in self.fields.items():
+            if getattr(field, 'source', None) == ar_field:
+                return name
+        return default
+
     def to_representation(self, instance):
+        self._sync_bilingual_content(instance)
         data = super().to_representation(instance)
-        for key, value in list(data.items()):
-            if not key.endswith('Ar') or not isinstance(value, str):
-                continue
-            base = key[:-2]
-            ar_field = self.AR_FIELD_OVERRIDES.get(key) or (_snake(base) + '_ar')
-            if not hasattr(instance, ar_field):
-                continue
-            if self.PERSIST_BLANK_AR:
-                en_field = ar_field[:-3]
-                en_value = getattr(instance, en_field, '') or ''
-                ar_value = getattr(instance, ar_field, '') or ''
-                if (not str(ar_value).strip() and str(en_value).strip()) or (not str(en_value).strip() and str(ar_value).strip()):
-                    data[key] = persist_translation(instance, en_field, ar_field)
-            data[key + 'IsMachine'] = is_machine_generated(instance, ar_field)
-        # Post-fill English fields that were serialized blank before
-        # persist_translation (called by get_*Ar) populated them from Arabic.
-        for key, value in list(data.items()):
-            if key.endswith('Ar') or key.endswith('IsMachine'):
-                continue
-            if not isinstance(value, str) or value.strip():
-                continue
-            # Find the model field for this key
-            field_obj = self.fields.get(key)
-            if field_obj is None:
-                continue
-            model_field = getattr(field_obj, 'source', None) or key
-            instance_val = getattr(instance, model_field, None)
-            if instance_val and str(instance_val).strip():
-                data[key] = str(instance_val)
+        self._add_machine_flags(instance, data)
         return data
 
 
@@ -925,7 +941,7 @@ class PagePresentationSerializer(ArMachineFlagMixin, serializers.ModelSerializer
                   'newsSectionVisibility']
 
 
-class HomepageContentSerializer(serializers.ModelSerializer):
+class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
     id = serializers.UUIDField(source='pk', read_only=True)
 
     # Hero

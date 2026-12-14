@@ -378,16 +378,28 @@ def persist_translation(
             db_updates[en_field] = result
             registry[en_field + "_is_machine"] = True
 
-    # Case 5: Both present - forced regeneration
+    # Case 5: Both present - forced regeneration.
+    # The two sides are derived from each other, so a forced retranslation
+    # regenerates the side the engine owns: machine English is rebuilt from the
+    # Arabic source, machine Arabic is rebuilt from the English source.
     elif en_value.strip() and ar_value.strip():
-        is_machine = registry.get(ar_field, False)
-        if (is_machine and (force or force_human)) or (not is_machine and force_human):
+        ar_is_machine = registry.get(ar_field, False)
+        en_is_machine = registry.get(en_field + "_is_machine", False)
+        if (ar_is_machine and (force or force_human)) or (not ar_is_machine and force_human):
             result = translate_text(en_value, source="en", target="ar")
             if result and result.strip() != en_value.strip():
                 ar_value = result
                 setattr(instance, ar_field, result)
                 db_updates[ar_field] = result
                 registry[ar_field] = True
+        if en_is_machine and force:
+            # Arabic is the authored source; rebuild the generated English.
+            result = translate_text(ar_value, source="ar", target="en")
+            if result and result.strip() != ar_value.strip():
+                en_value = result
+                setattr(instance, en_field, result)
+                db_updates[en_field] = result
+                registry[en_field + "_is_machine"] = True
 
     if db_updates:
         setattr(instance, MACHINE_FLAG_FIELD, registry)
@@ -400,27 +412,88 @@ def persist_translation(
     return getattr(instance, ar_field, "") or en_value
 
 
-def retranslate_object(instance, force: bool = False, force_human: bool = False) -> dict:
+def retranslate_object(instance, force: bool = False, force_human: bool = False, direction: str = "auto") -> dict:
     """Re-run machine translation for every translatable field on `instance`.
 
-    Returns {ar_field: value_after_call}.
-    """
-    from .models import TRANSLATABLE_FIELDS
+    ``direction``:
+    - ``"auto"`` (default): fill whichever side is blank, both ways. Forced
+      calls rebuild only the side the engine owns (machine text).
+    - ``"ar_to_en"``: Arabic is the source. English is (re)generated from it and
+      Arabic is never modified — the canonical mode for this platform.
+    - ``"en_to_ar"``: legacy English-first mode.
 
-    results = {}
-    for en_field, ar_field in TRANSLATABLE_FIELDS.get(type(instance).__name__, []):
+    Returns ``{field: value_after_call}`` for every scalar field handled.
+    """
+    from .models import TRANSLATABLE_FIELDS, TRANSLATABLE_JSON_FIELDS
+
+    model_name = type(instance).__name__
+    results: dict = {}
+    db_updates: dict = {}
+    registry = dict(getattr(instance, MACHINE_FLAG_FIELD, None) or {})
+
+    for en_field, ar_field in TRANSLATABLE_FIELDS.get(model_name, []):
         en_value = str(getattr(instance, en_field, None) or "")
-        current_ar = str(getattr(instance, ar_field, None) or "")
-        if not current_ar.strip() or not en_value.strip() or _is_arabic(en_value) or not _is_arabic(current_ar):
-            results[ar_field] = persist_translation(instance, en_field, ar_field, force=force, force_human=force_human)
-            continue
-        is_machine = _registry_get(instance, ar_field)
-        if (is_machine and (force or force_human)) or (not is_machine and force_human):
-            if en_value.strip():
-                clear_translation_cache(en_value)
-            results[ar_field] = persist_translation(instance, en_field, ar_field, force=True, force_human=force_human)
+        ar_value = str(getattr(instance, ar_field, None) or "")
+        has_ar = _has_text(ar_value) and _is_arabic(ar_value)
+        has_en = _has_text(en_value)
+
+        if direction == "ar_to_en":
+            # Arabic is the source. Only generate the English the engine owns,
+            # or fill a blank one.
+            if has_ar and (not has_en or force or force_human):
+                clear_translation_cache(ar_value, "ar", "en")
+                translated = translate_text(ar_value, source="ar", target="en")
+                if _has_text(translated) and translated != ar_value:
+                    setattr(instance, en_field, translated)
+                    db_updates[en_field] = translated
+                    registry[_en_registry_key(en_field)] = True
+        elif direction == "en_to_ar":
+            # Legacy English-first direction.
+            if has_en and (not _has_text(ar_value) or force or force_human):
+                clear_translation_cache(en_value, "en", "ar")
+                translated = translate_text(en_value, source="en", target="ar")
+                if _has_text(translated) and translated != en_value:
+                    setattr(instance, ar_field, translated)
+                    db_updates[ar_field] = translated
+                    registry[ar_field] = True
         else:
-            results[ar_field] = current_ar
+            if not has_en and not _has_text(ar_value):
+                continue
+            if force or force_human:
+                if _has_text(ar_value):
+                    clear_translation_cache(ar_value, "ar", "en")
+                if has_en:
+                    clear_translation_cache(en_value, "en", "ar")
+            persist_translation(
+                instance, en_field, ar_field, force=force, force_human=force_human
+            )
+
+        results[en_field] = str(getattr(instance, en_field, "") or "")
+        results[ar_field] = str(getattr(instance, ar_field, "") or "")
+
+    if db_updates:
+        setattr(instance, MACHINE_FLAG_FIELD, registry)
+        db_updates[MACHINE_FLAG_FIELD] = registry
+        if getattr(instance, "pk", None):
+            type(instance).objects.filter(pk=instance.pk).update(**db_updates)
+
+    if direction == "auto":
+        # Bilingual JSON columns (objectives, faqs, floating cards ...).
+        sync_missing_translations(instance, force=force, force_human=force_human)
+    else:
+        for json_field in TRANSLATABLE_JSON_FIELDS.get(model_name, []):
+            if hasattr(instance, f"{json_field}_ar"):
+                _sync_json_pair(
+                    instance,
+                    json_field,
+                    f"{json_field}_ar",
+                    source="ar" if direction == "ar_to_en" else "en",
+                )
+            elif direction == "ar_to_en":
+                _sync_json_column(instance, json_field, "ar", "en")
+            else:
+                _sync_json_column(instance, json_field, "en", "ar")
+
     return results
 
 
@@ -449,4 +522,235 @@ def is_machine_generated(instance, ar_field: str) -> bool:
     """Public helper: is the Arabic in `ar_field` machine-generated?"""
     has_ar = bool(str(getattr(instance, ar_field, "") or "").strip())
     return has_ar and _registry_get(instance, ar_field)
+
+
+def is_english_machine_generated(instance, en_field: str) -> bool:
+    """Public helper: is the English in `en_field` machine-generated?
+
+    Arabic-first content is the canonical case for this platform: when the
+    admin only writes Arabic, the English side is produced by the engine and
+    flagged here (`{en_field}_is_machine` in the registry) so a reviewer can
+    tell generated English from human-written English.
+    """
+    has_en = bool(str(getattr(instance, en_field, "") or "").strip())
+    return has_en and _registry_get(instance, en_field + "_is_machine")
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional (Arabic-first) synchronisation.
+#
+# The platform stores Arabic and English side by side. Either side may be
+# authored by a human; the other is produced by the engine and persisted. The
+# helpers below fill "whichever side is blank" for scalar pairs and for the
+# bilingual JSON columns, so Arabic-only content is fully readable in English.
+# ---------------------------------------------------------------------------
+
+def _en_registry_key(en_field: str) -> str:
+    return f"{en_field}_is_machine"
+
+
+def _has_text(value) -> bool:
+    return bool(str(value or "").strip())
+
+
+def _translate_list_items(items, source: str, target: str) -> list:
+    """Translate a list of strings (or the string values inside dicts)."""
+    out = []
+    changed = False
+    for item in items:
+        if isinstance(item, str):
+            if _has_text(item):
+                translated = translate_text(item, source=source, target=target)
+                if translated and translated != item:
+                    out.append(translated)
+                    changed = True
+                    continue
+            out.append(item)
+        elif isinstance(item, dict):
+            new_item, item_changed = mirror_bilingual_json(item, source=source, target=target)
+            out.append(new_item)
+            changed = changed or item_changed
+        else:
+            out.append(item)
+    return out, changed
+
+
+def mirror_bilingual_json(value, source: str = "ar", target: str = "en"):
+    """Fill blank bilingual keys inside an inline JSON structure.
+
+    Handles the shapes stored in a single JSON column, e.g.
+    ``{"label": "...", "labelAr": "..."}``, ``{"question", "questionAr",
+    "answer", "answerAr"}`` or lists of those. `target` decides which side is
+    filled: ``"en"`` fills the bare key from the ``*Ar`` key, ``"ar"`` does the
+    reverse.
+
+    Returns ``(new_value, changed)``; `new_value` is a new object (the input is
+    never mutated) and `changed` is True when at least one value was filled.
+    """
+    if isinstance(value, list):
+        out = []
+        changed = False
+        for item in value:
+            new_item, item_changed = mirror_bilingual_json(item, source, target)
+            out.append(new_item)
+            changed = changed or item_changed
+        return out, changed
+
+    if not isinstance(value, dict):
+        return value, False
+
+    out = dict(value)
+    changed = False
+    for key, raw in list(value.items()):
+        if key.endswith("Ar") or key.endswith("_ar"):
+            continue
+        # Bilingual JSON columns use camelCase (`labelAr`) or snake_case
+        # (`label_ar`) siblings; accept whichever exists.
+        ar_key = None
+        for candidate in (key + "Ar", key + "_ar"):
+            if candidate in value:
+                ar_key = candidate
+                break
+        if ar_key is None:
+            # Nested containers still need mirroring.
+            if isinstance(raw, (dict, list)):
+                new_raw, raw_changed = mirror_bilingual_json(raw, source, target)
+                if raw_changed:
+                    out[key] = new_raw
+                    changed = True
+            continue
+
+        plain = raw if isinstance(raw, str) else ""
+        arabic = value.get(ar_key) if isinstance(value.get(ar_key), str) else ""
+
+        if target == "en":
+            if not _has_text(plain) and _has_text(arabic):
+                translated = translate_text(arabic, source="ar", target="en")
+                if _has_text(translated) and translated != arabic:
+                    out[key] = translated
+                    changed = True
+        else:
+            if not _has_text(arabic) and _has_text(plain):
+                translated = translate_text(plain, source="en", target="ar")
+                if _has_text(translated) and translated != plain:
+                    out[ar_key] = translated
+                    changed = True
+
+    return out, changed
+
+
+def _sync_json_column(instance, field_name: str, source: str, target: str) -> bool:
+    """Mirror blank keys inside one inline-JSON column and persist the change."""
+    current = getattr(instance, field_name, None)
+    if not current:
+        return False
+    new_value, changed = mirror_bilingual_json(current, source=source, target=target)
+    if not changed:
+        return False
+    setattr(instance, field_name, new_value)
+    if getattr(instance, "pk", None):
+        type(instance).objects.filter(pk=instance.pk).update(**{field_name: new_value})
+    return True
+
+
+def _sync_json_pair(instance, en_field: str, ar_field: str, source: str | None = None) -> bool:
+    """Sync a `field` / `field_ar` pair of JSON list columns (both directions).
+
+    `source` optionally pins the authored side (``"ar"`` for Arabic-first
+    content) so only the derived side is generated.
+    """
+    en_value = getattr(instance, en_field, None) or []
+    ar_value = getattr(instance, ar_field, None) or []
+    db_updates = {}
+
+    if not isinstance(en_value, list) or not isinstance(ar_value, list):
+        return False
+
+    fill_en = source in (None, "ar")
+    fill_ar = source in (None, "en")
+
+    if fill_en and not en_value and ar_value:
+        translated, changed = _translate_list_items(ar_value, "ar", "en")
+        if changed:
+            db_updates[en_field] = translated
+            setattr(instance, en_field, translated)
+
+    if fill_ar and en_value and not ar_value:
+        translated, changed = _translate_list_items(en_value, "en", "ar")
+        if changed:
+            db_updates[ar_field] = translated
+            setattr(instance, ar_field, translated)
+
+    # Both present: still mirror any blank bilingual keys inside dict items.
+    if fill_en and en_value:
+        new_en, changed_en = mirror_bilingual_json(en_value, "ar", "en")
+        if changed_en:
+            db_updates[en_field] = new_en
+            setattr(instance, en_field, new_en)
+    if fill_ar and ar_value:
+        new_ar, changed_ar = mirror_bilingual_json(ar_value, "en", "ar")
+        if changed_ar:
+            db_updates[ar_field] = new_ar
+            setattr(instance, ar_field, new_ar)
+
+    if not db_updates:
+        return False
+
+    registry = dict(getattr(instance, MACHINE_FLAG_FIELD, None) or {})
+    if en_field in db_updates:
+        registry[_en_registry_key(en_field)] = True
+    if ar_field in db_updates:
+        registry[ar_field] = True
+    setattr(instance, MACHINE_FLAG_FIELD, registry)
+    db_updates[MACHINE_FLAG_FIELD] = registry
+    if getattr(instance, "pk", None):
+        type(instance).objects.filter(pk=instance.pk).update(**db_updates)
+    return True
+
+
+def sync_missing_translations(instance, force: bool = False, force_human: bool = False) -> dict:
+    """Fill every blank language side on `instance` from the authored one.
+
+    Arabic is the canonical source for this platform, but the engine is fully
+    bidirectional: Arabic-only content gets English generated (and persisted,
+    flagged machine) and English-only content still gets Arabic generated.
+
+    Returns ``{"filled_en": [...], "filled_ar": [...]}`` with model field names.
+    """
+    from .models import TRANSLATABLE_FIELDS, TRANSLATABLE_JSON_FIELDS
+
+    model_name = type(instance).__name__
+    filled_en: list[str] = []
+    filled_ar: list[str] = []
+
+    for en_field, ar_field in TRANSLATABLE_FIELDS.get(model_name, []):
+        en_value = str(getattr(instance, en_field, None) or "")
+        ar_value = str(getattr(instance, ar_field, None) or "")
+        if not en_value.strip() and not ar_value.strip():
+            continue
+
+        before_en = en_value
+        before_ar = ar_value
+
+        # persist_translation fills whichever side is blank (both directions)
+        # and never overwrites authored text unless force/force_human is set.
+        persist_translation(instance, en_field, ar_field, force=force, force_human=force_human)
+
+        if not before_en.strip() and str(getattr(instance, en_field, "") or "").strip():
+            filled_en.append(en_field)
+        if not before_ar.strip() and str(getattr(instance, ar_field, "") or "").strip():
+            filled_ar.append(ar_field)
+
+    for json_field in TRANSLATABLE_JSON_FIELDS.get(model_name, []):
+        if hasattr(instance, f"{json_field}_ar"):
+            if _sync_json_pair(instance, json_field, f"{json_field}_ar"):
+                if not (getattr(instance, json_field, None) in (None, [], {})):
+                    filled_en.append(json_field)
+                if not (getattr(instance, f"{json_field}_ar", None) in (None, [], {})):
+                    filled_ar.append(f"{json_field}_ar")
+        else:
+            _sync_json_column(instance, json_field, "ar", "en")
+            _sync_json_column(instance, json_field, "en", "ar")
+
+    return {"filled_en": filled_en, "filled_ar": filled_ar}
 

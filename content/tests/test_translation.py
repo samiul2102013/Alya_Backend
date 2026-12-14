@@ -17,12 +17,13 @@ from unittest import mock
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
-from content.models import AboutContent, Category, NewsArticle, Short
+from content.models import AboutContent, Category, FooterContent, HomepageContent, Initiative, NewsArticle, Short
 from content.translation import (
     clear_provider_down_marker,
     clear_failure_marker,
     clear_translation_cache,
     get_translated,
+    is_english_machine_generated,
     is_machine_generated,
     persist_translation,
     retranslate_object,
@@ -109,12 +110,18 @@ class TranslationServiceTests(TestCase):
             self.assertEqual(translate_text('Hello world'), FAKE_ARABIC_2)
             provider.assert_called_once()
 
-    def test_get_translated_english_mode_never_translates(self):
-        """target=en returns English (or Arabic fallback) without any provider call."""
-        with mock.patch('content.translation._call_providers') as provider:
+    def test_get_translated_english_mode_translates_missing_english(self):
+        """target=en generates English from Arabic when English is missing.
+
+        Arabic is the canonical source on this platform, so English mode must
+        translate rather than fall back to showing Arabic.
+        """
+        with mock.patch(
+            'content.translation._call_providers', return_value='English'
+        ) as provider:
             self.assertEqual(get_translated('عربي', 'English', 'en'), 'English')
-            self.assertEqual(get_translated('عربي', '', 'en'), 'عربي')
-            provider.assert_not_called()
+            self.assertEqual(get_translated('عربي', '', 'en'), 'English')
+        provider.assert_called_once()
 
     def test_get_translated_arabic_mode_falls_back_to_engine(self):
         with mock.patch(
@@ -434,3 +441,153 @@ class SingletonPageContentTests(TestCase):
         obj.refresh_from_db()
         self.assertEqual(obj.title_ar, FAKE_ARABIC)
         self.assertTrue(is_machine_generated(obj, 'title_ar'))
+
+
+class ArabicFirstContentTests(TestCase):
+    """Arabic-only admin input must produce readable English everywhere.
+
+    The platform is authored in Arabic: the admin types Arabic and expects the
+    English site to render generated English, not the untranslated Arabic
+    fallback.
+    """
+
+    def setUp(self):
+        cache.clear()
+
+    def _fake_en(self, text, source='ar', target='en'):
+        return f'EN[{text[:20]}]'
+
+    def _fake_ar(self, text, source='en', target='ar'):
+        return f'AR[{text[:20]}]'
+
+    def test_public_homepage_fills_missing_english(self):
+        from content.public_serializers import HomepageContentSerializer
+
+        homepage = HomepageContent.objects.create(
+            hero_title_ar=FAKE_ARABIC,
+            hero_subtitle_ar=FAKE_ARABIC_2,
+            cta_title_ar=FAKE_ARABIC,
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = HomepageContentSerializer(homepage).data
+
+        self.assertTrue(data['heroTitle'].startswith('EN['))
+        self.assertTrue(data['heroSubtitle'].startswith('EN['))
+        self.assertTrue(data['ctaTitle'].startswith('EN['))
+        self.assertTrue(data['heroTitleIsMachine'])
+
+        homepage.refresh_from_db()
+        self.assertTrue(homepage.hero_title.startswith('EN['))
+        self.assertTrue(is_english_machine_generated(homepage, 'hero_title'))
+        # The Arabic source is untouched.
+        self.assertEqual(homepage.hero_title_ar, FAKE_ARABIC)
+
+    def test_public_footer_fills_missing_english(self):
+        from content.public_serializers import FooterContentSerializer
+
+        footer = FooterContent.objects.create(
+            brand_text_ar=FAKE_ARABIC,
+            copyright_text_ar=FAKE_ARABIC_2,
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = FooterContentSerializer(footer).data
+
+        self.assertTrue(data['brandText'].startswith('EN['))
+        self.assertTrue(data['copyrightText'].startswith('EN['))
+
+    def test_public_content_fills_every_missing_english_field(self):
+        """Not just the first field: every pair, for every content type."""
+        from content import public_serializers as P
+
+        short = Short.objects.create(
+            video_title_ar=FAKE_ARABIC,
+            description_ar=FAKE_ARABIC_2,
+            speaker_ar='متحدث',
+            slug='arabic-first-short',
+            status='Published',
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = P.ShortDetailSerializer(short).data
+
+        for key in ('videoTitle', 'description', 'speaker'):
+            self.assertTrue(data[key].startswith('EN['), f'{key} was not translated')
+            self.assertEqual(data[key + 'IsMachine'], True)
+
+    def test_admin_save_generates_english_from_arabic(self):
+        """Saving Arabic-only content from the dashboard persists English."""
+        from content.admin_serializers import InitiativeAdminSerializer
+
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            serializer = InitiativeAdminSerializer(data={
+                'titleAr': FAKE_ARABIC,
+                'subtitleAr': FAKE_ARABIC_2,
+                'status': 'Published',
+            })
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+
+        initiative = serializer.instance
+        self.assertNotEqual(initiative.slug, 'initiative')
+        self.assertTrue(initiative.title.startswith('EN['))
+        self.assertTrue(initiative.subtitle.startswith('EN['))
+        self.assertEqual(initiative.title_ar, FAKE_ARABIC)
+
+    def test_human_english_is_never_overwritten(self):
+        from content.public_serializers import HomepageContentSerializer
+
+        homepage = HomepageContent.objects.create(
+            hero_title='Human English title',
+            hero_title_ar=FAKE_ARABIC,
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ) as provider:
+            data = HomepageContentSerializer(homepage).data
+
+        self.assertEqual(data['heroTitle'], 'Human English title')
+        provider.assert_not_called()
+
+    def test_ar_to_en_direction_never_touches_arabic(self):
+        from content.translation import retranslate_object
+
+        initiative = Initiative.objects.create(
+            title_ar=FAKE_ARABIC,
+            title='Old machine English',
+            slug='ar-to-en',
+            ar_is_machine={'title_is_machine': True},
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            retranslate_object(initiative, force=True, direction='ar_to_en')
+
+        initiative.refresh_from_db()
+        self.assertEqual(initiative.title_ar, FAKE_ARABIC)
+        self.assertTrue(initiative.title.startswith('EN['))
+
+    def test_inline_bilingual_json_is_mirrored(self):
+        """Nested bilingual JSON (floating cards) gets English filled too."""
+        from content.public_serializers import HomepageContentSerializer
+
+        homepage = HomepageContent.objects.create(
+            hero_floating_cards=[
+                {'label': '', 'labelAr': FAKE_ARABIC, 'sublabel': '', 'sublabelAr': FAKE_ARABIC_2},
+            ]
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = HomepageContentSerializer(homepage).data
+
+        card = data['heroFloatingCards'][0]
+        self.assertTrue(card['label'].startswith('EN['))
+        self.assertTrue(card['sublabel'].startswith('EN['))
+        self.assertEqual(card['labelAr'], FAKE_ARABIC)

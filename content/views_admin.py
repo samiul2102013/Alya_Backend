@@ -252,17 +252,22 @@ class MediaItemAdminViewSet(ModelViewSet):
 
 
 class RetranslateAdminView(APIView):
-    """POST /api/admin/retranslate — (re)generate machine Arabic for a record.
+    """POST /api/admin/retranslate — (re)generate machine translations for a record.
 
     Body: { "model": "short"|"news"|"initiative"|"consultation"|"emirate"|
             "category"|"presentation"|"homepage"|"about"|"contact"|"footer",
             "id": "<uuid>",
-            "force": bool   (regenerate machine Arabic),
-            "force_human": bool (also overwrite human-reviewed Arabic) }
+            "direction": "auto"|"ar_to_en"|"en_to_ar",
+            "force": bool   (regenerate the derived side),
+            "force_human": bool (also overwrite human-reviewed derived text) }
+
+    The platform is Arabic-first, so the dashboard's "translate" action sends
+    ``direction="ar_to_en"``: English is generated from the Arabic source and
+    the Arabic source is never modified.
 
     Safety rules:
-    - Human-reviewed Arabic is NEVER touched unless force_human=true is sent
-      explicitly.
+    - The authored side is NEVER touched by ``ar_to_en`` / ``en_to_ar``.
+    - Without ``force``, text a human wrote on the derived side is kept.
     - Failed provider calls are not persisted; a retry can be run again later.
     """
 
@@ -279,6 +284,8 @@ class RetranslateAdminView(APIView):
         'contact': ContactContent,
         'footer': FooterContent,
     }
+
+    VALID_DIRECTIONS = ('auto', 'ar_to_en', 'en_to_ar')
 
     def post(self, request):
         from .translation import retranslate_object, reset_failure_state
@@ -299,14 +306,25 @@ class RetranslateAdminView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        direction = str(request.data.get('direction', 'auto')).strip().lower() or 'auto'
+        if direction not in self.VALID_DIRECTIONS:
+            return Response(
+                {'detail': f"Unknown direction '{direction}'. Valid: {list(self.VALID_DIRECTIONS)}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         force = bool(request.data.get('force', False))
         force_human = bool(request.data.get('force_human', False))
         # A deliberate retry must reach the provider even if it failed recently.
         reset_failure_state()
-        results = retranslate_object(instance, force=force, force_human=force_human)
+        results = retranslate_object(
+            instance, force=force, force_human=force_human, direction=direction
+        )
+        instance.refresh_from_db()
         return Response({
             'model': model_key,
             'id': str(instance.pk),
+            'direction': direction,
             'force': force,
             'force_human': force_human,
             'updated_fields': results,

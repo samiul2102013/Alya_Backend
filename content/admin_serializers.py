@@ -1,3 +1,4 @@
+import logging
 import re
 
 from rest_framework import serializers
@@ -5,8 +6,10 @@ from rest_framework import serializers
 from .enums import ShortCategory
 from .models import AboutContent, Category, Consultation, ContactContent, Emirate, FooterContent, HomepageContent, Initiative, MediaItem, NewsArticle, PagePresentation, Short
 from .models import ABOUT_SECTION_KEYS, CONTACT_SECTION_KEYS, FOOTER_SECTION_KEYS, HOME_SECTION_KEYS, SHORTS_SECTION_KEYS, NEWS_SECTION_KEYS, INITIATIVES_SECTION_KEYS, CONSULTATION_SECTION_KEYS, EMIRATES_SECTION_KEYS, _canonical_visibility
-from .translation import is_machine_generated
+from .translation import is_english_machine_generated, is_machine_generated
 from .utils import unique_slug
+
+logger = logging.getLogger(__name__)
 
 
 def _snake(name: str) -> str:
@@ -15,32 +18,107 @@ def _snake(name: str) -> str:
 
 
 class AdminArMachineFlagMixin:
-    """Adds `<key>IsMachine` read-only flags next to every Arabic admin field.
+    """Exposes `<key>IsMachine` / `<key>ArIsMachine` flags on admin payloads.
 
-    This is the same additive contract the public serializers expose through
-    ``ArMachineFlagMixin``, but WITHOUT any auto-translation or persistence:
-    the admin dashboard must explicitly call ``POST /api/admin/retranslate`` so
-    a human reviewer can never have Arabic silently replaced on page load.
+    A flag of ``True`` means the value was produced by the machine translation
+    engine; ``False`` means it was written/reviewed by a human (or is blank).
 
-    A flag of ``True`` means the Arabic value was produced by the machine
-    translation engine; ``False`` means it was written/reviewed by a human (or
-    the field is blank).
+    Saving a record syncs the two languages: this platform is Arabic-first, so
+    saving Arabic-only content generates and persists its English. Authored
+    text is never overwritten here — a deliberate regeneration of existing text
+    goes through ``POST /api/admin/retranslate``.
     """
 
     # Admin payload key -> model Arabic field, for keys that don't follow the
     # default `<snake(base)>_ar` convention.
     AR_FIELD_OVERRIDES = {}
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._make_bilingual_fields_optional()
+
+    def _make_bilingual_fields_optional(self) -> None:
+        """Neither language is required on its own.
+
+        Arabic-first editors leave the English side blank and expect the engine
+        to fill it, so a translatable field must never be rejected as "This
+        field is required" just because it was left blank.
+        """
+        from .models import TRANSLATABLE_FIELDS
+
+        model_name = getattr(getattr(self, 'Meta', None), 'model', None)
+        model_name = getattr(model_name, '__name__', '')
+        pairs = TRANSLATABLE_FIELDS.get(model_name, [])
+        if not pairs:
+            return
+
+        key_by_source: dict = {}
+        for name, field in self.fields.items():
+            source = getattr(field, 'source', None) or name
+            key_by_source.setdefault(source, name)
+
+        for en_field, ar_field in pairs:
+            en_key = key_by_source.get(en_field)
+            candidates = [en_key] if en_key else []
+            if en_key:
+                candidates.append(self._payload_key_for_field(en_key + 'Ar', ar_field))
+            for key in candidates:
+                field = self.fields.get(key)
+                if field is None or field.read_only:
+                    continue
+                field.required = False
+                if isinstance(field, serializers.CharField):
+                    field.allow_blank = True
+
+    def _sync_translations(self, instance) -> None:
+        from .translation import sync_missing_translations
+
+        try:
+            sync_missing_translations(instance)
+        except Exception:
+            logger.warning('translation sync failed on save for %s',
+                           type(instance).__name__, exc_info=True)
+
+    def create(self, validated_data):
+        instance = super().create(validated_data)
+        self._sync_translations(instance)
+        return instance
+
+    def update(self, instance, validated_data):
+        instance = super().update(instance, validated_data)
+        self._sync_translations(instance)
+        return instance
+
+    def _payload_key_for_field(self, default_key: str, model_field: str) -> str:
+        """The payload key that carries `model_field` (falls back to `default_key`)."""
+        if self.AR_FIELD_OVERRIDES.get(default_key) == model_field:
+            return default_key
+        for name, field in self.fields.items():
+            if getattr(field, 'source', None) == model_field:
+                return name
+        return default_key
+
     def to_representation(self, instance):
+        from .models import TRANSLATABLE_FIELDS
+
         data = super().to_representation(instance)
-        for key, value in list(data.items()):
-            if not key.endswith('Ar') or not isinstance(value, str):
+        key_by_source: dict = {}
+        for name, field in self.fields.items():
+            source = getattr(field, 'source', None) or name
+            key_by_source.setdefault(source, name)
+
+        for en_field, ar_field in TRANSLATABLE_FIELDS.get(type(instance).__name__, []):
+            en_key = key_by_source.get(en_field)
+            if not en_key:
                 continue
-            base = key[:-2]
-            ar_field = self.AR_FIELD_OVERRIDES.get(key) or (_snake(base) + '_ar')
-            if not hasattr(instance, ar_field):
+            ar_key = self._payload_key_for_field(en_key + 'Ar', ar_field)
+            if ar_key not in data:
                 continue
-            data[key + 'IsMachine'] = is_machine_generated(instance, ar_field)
+            data[en_key + 'IsMachine'] = is_english_machine_generated(instance, en_field)
+            data[ar_key + 'IsMachine'] = is_machine_generated(instance, ar_field)
+
+        return data
+
         return data
 
 
@@ -77,26 +155,17 @@ class ShortAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer)
         # updating it afterwards leaves a slug='' row behind if the request dies
         # in between — which then collides on the unique constraint and turns
         # every future create into a 500.
+        # Arabic-first content has a blank English title here, so fall back to
+        # the Arabic one instead of the generic 'short' slug.
         if not validated_data.get('slug'):
             validated_data['slug'] = unique_slug(
-                Short, validated_data.get('video_title') or 'short'
+                Short,
+                validated_data.get('video_title')
+                or validated_data.get('video_title_ar')
+                or 'short',
             )
-        instance = super().create(validated_data)
-        try:
-            from .translation import retranslate_object
-            retranslate_object(instance)
-        except Exception:
-            pass
-        return instance
-
-    def update(self, instance, validated_data):
-        instance = super().update(instance, validated_data)
-        try:
-            from .translation import retranslate_object
-            retranslate_object(instance)
-        except Exception:
-            pass
-        return instance
+        # Translation sync happens in AdminArMachineFlagMixin.create.
+        return super().create(validated_data)
 
 
 class NewsAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
@@ -130,24 +199,13 @@ class NewsAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
         # Resolve the slug BEFORE the INSERT (see ShortAdminSerializer.create).
         if not validated_data.get('slug'):
             validated_data['slug'] = unique_slug(
-                NewsArticle, validated_data.get('article_title') or 'news'
+                NewsArticle,
+                validated_data.get('article_title')
+                or validated_data.get('article_title_ar')
+                or 'news',
             )
-        instance = super().create(validated_data)
-        try:
-            from .translation import retranslate_object
-            retranslate_object(instance)
-        except Exception:
-            pass
-        return instance
-
-    def update(self, instance, validated_data):
-        instance = super().update(instance, validated_data)
-        try:
-            from .translation import retranslate_object
-            retranslate_object(instance)
-        except Exception:
-            pass
-        return instance
+        # Translation sync happens in AdminArMachineFlagMixin.create.
+        return super().create(validated_data)
 
     def validate(self, attrs):
         # Dates are backend-managed, not admin-editable:
@@ -216,7 +274,10 @@ class InitiativeAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerial
         # Resolve the slug BEFORE the INSERT (see ShortAdminSerializer.create).
         if not validated_data.get('slug'):
             validated_data['slug'] = unique_slug(
-                Initiative, validated_data.get('title') or 'initiative'
+                Initiative,
+                validated_data.get('title')
+                or validated_data.get('title_ar')
+                or 'initiative',
             )
         return super().create(validated_data)
 
@@ -277,7 +338,10 @@ class ConsultationAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSeri
         # Resolve the slug BEFORE the INSERT (see ShortAdminSerializer.create).
         if not validated_data.get('slug'):
             validated_data['slug'] = unique_slug(
-                Consultation, validated_data.get('session_title') or 'consultation'
+                Consultation,
+                validated_data.get('session_title')
+                or validated_data.get('session_title_ar')
+                or 'consultation',
             )
         return super().create(validated_data)
 
@@ -308,7 +372,10 @@ class EmirateAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerialize
         # Resolve the slug BEFORE the INSERT (see ShortAdminSerializer.create).
         if not validated_data.get('slug'):
             validated_data['slug'] = unique_slug(
-                Emirate, validated_data.get('emirates_name') or 'emirate'
+                Emirate,
+                validated_data.get('emirates_name')
+                or validated_data.get('emirates_name_ar')
+                or 'emirate',
             )
         return super().create(validated_data)
 
