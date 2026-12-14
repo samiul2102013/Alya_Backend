@@ -35,10 +35,20 @@ FAKE_ARABIC = 'نص عربي تجريبي'
 FAKE_ARABIC_2 = 'نص عربي آخر'
 
 
+# The engine translates in one batched request first and only falls back to the
+# per-text provider for misses. These tests exercise the per-text contract, so
+# the batch path is disabled here; BatchTranslationTests covers it directly.
+no_batch = mock.patch(
+    'content.translation._translate_batch_google',
+    new=lambda texts, source, target: {},
+)
+
+
 def _fake_provider_result(text, source='en', target='ar'):
     return FAKE_ARABIC
 
 
+@no_batch
 class TranslationServiceTests(TestCase):
     """Core engine behaviors (translate_text / persist_translation)."""
 
@@ -130,6 +140,7 @@ class TranslationServiceTests(TestCase):
             self.assertEqual(get_translated('', 'English', 'ar'), FAKE_ARABIC)
 
 
+@no_batch
 class PersistTranslationTests(TestCase):
     """translate-once-and-persist behaviors on real models."""
 
@@ -256,6 +267,7 @@ class PersistTranslationTests(TestCase):
         self.assertTrue(is_machine_generated(short, 'video_title_ar'))
 
 
+@no_batch
 class AdminRetranslateEndpointTests(TestCase):
     """POST /api/admin/retranslate (JWT-protected)."""
 
@@ -356,6 +368,7 @@ class AdminRetranslateEndpointTests(TestCase):
         provider.assert_called()
 
 
+@no_batch
 class AdminSerializerMachineFlagTests(TestCase):
     """The admin serializers expose read-only `<key>IsMachine` flags.
 
@@ -417,6 +430,7 @@ class AdminSerializerMachineFlagTests(TestCase):
         self.assertTrue(data['categoryArIsMachine'])
 
 
+@no_batch
 class SingletonPageContentTests(TestCase):
     """PERSIST_BLANK_AR behavior on AboutContent via the serializer flag layer."""
 
@@ -443,6 +457,7 @@ class SingletonPageContentTests(TestCase):
         self.assertTrue(is_machine_generated(obj, 'title_ar'))
 
 
+@no_batch
 class ArabicFirstContentTests(TestCase):
     """Arabic-only admin input must produce readable English everywhere.
 
@@ -709,3 +724,60 @@ class ArabicFirstContentTests(TestCase):
         self.assertTrue(data['faqs'][0]['question'].startswith('EN['))
         self.assertTrue(data['faqs'][0]['answer'].startswith('EN['))
         self.assertTrue(data['contributors'][0].startswith('EN['))
+
+
+class BatchTranslationTests(TestCase):
+    """A full page of content must not make one provider request per field."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_whole_page_is_translated_in_one_batch(self):
+        from content.public_serializers import HomepageContentSerializer
+        from content.translation import translate_many  # noqa: F401
+
+        homepage = HomepageContent.objects.create(
+            hero_title_ar='عنوان عربي أول',
+            hero_subtitle_ar='عنوان عربي ثاني',
+            hero_eyebrow_ar='عنوان عربي ثالث',
+            news_title_ar='عنوان عربي رابع',
+            cta_title_ar='عنوان عربي خامس',
+        )
+
+        calls = []
+
+        def fake_batch(texts, source, target):
+            calls.append(list(texts))
+            return {t: f'EN[{t[:10]}]' for t in texts}
+
+        with mock.patch('content.translation._translate_batch_google', side_effect=fake_batch), \
+             mock.patch('content.translation._call_providers') as per_text:
+            data = HomepageContentSerializer(homepage).data
+
+        self.assertEqual(len(calls), 1, f'expected one batched request, got {len(calls)}')
+        self.assertEqual(len(calls[0]), 5)
+        per_text.assert_not_called()
+        self.assertTrue(data['heroTitle'].startswith('EN['))
+        self.assertTrue(data['ctaTitle'].startswith('EN['))
+
+    def test_batch_miss_falls_back_to_single_text_provider(self):
+        from content.translation import translate_many
+
+        with mock.patch('content.translation._translate_batch_google', return_value={}), \
+             mock.patch('content.translation._call_providers', return_value='English result') as per_text:
+            out = translate_many(['نص عربي واحد'], 'ar', 'en')
+
+        self.assertEqual(out['نص عربي واحد'], 'English result')
+        per_text.assert_called_once()
+
+    def test_batch_result_is_cached(self):
+        from content.translation import translate_many
+
+        with mock.patch(
+            'content.translation._translate_batch_google',
+            return_value={'نص عربي مخزن': 'Cached English'},
+        ) as batch:
+            translate_many(['نص عربي مخزن'], 'ar', 'en')
+            translate_many(['نص عربي مخزن'], 'ar', 'en')
+
+        self.assertEqual(batch.call_count, 1)

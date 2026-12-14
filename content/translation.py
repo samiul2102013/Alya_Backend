@@ -146,6 +146,217 @@ def _call_providers(text: str, source: str, target: str) -> str | None:
     return None
 
 
+# A full page of content has dozens of blank fields. Calling the provider once
+# per field makes a single dashboard save take minutes, so texts are translated
+# in batches and only the misses fall back to the per-text path above.
+BATCH_MAX_ITEMS = 40
+BATCH_MAX_CHARS = 1500
+BATCH_TIMEOUT = 20
+
+
+def _translate_batch_google(texts: list[str], source: str, target: str) -> dict[str, str]:
+    """Translate many texts in one provider request. Returns {source_text: translation}."""
+    if not texts:
+        return {}
+    try:
+        resp = requests.get(
+            "https://translate.googleapis.com/translate_a/t",
+            params=[("client", "gtx"), ("sl", source), ("tl", target)]
+            + [("q", text) for text in texts],
+            timeout=BATCH_TIMEOUT,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        if not resp.ok:
+            return {}
+        data = resp.json()
+    except Exception as e:
+        logger.debug("Batch translate failed: %s", e)
+        return {}
+
+    if isinstance(data, str):
+        data = [data]
+    if not isinstance(data, list):
+        return {}
+
+    out: dict[str, str] = {}
+    for text, item in zip(texts, data):
+        value = ""
+        if isinstance(item, str):
+            value = item
+        elif isinstance(item, list):
+            # A single input comes back as a list of [segment, original, ...].
+            value = "".join(
+                seg[0] for seg in item
+                if isinstance(seg, list) and seg and isinstance(seg[0], str)
+            )
+        if value.strip():
+            out[text] = value.strip()
+    return out
+
+
+def translate_many(texts, source: str = "en", target: str = "ar") -> dict[str, str]:
+    """Translate a collection of texts, reusing and filling the shared cache."""
+    if not texts or not getattr(settings, "TRANSLATION_ENABLED", True):
+        return {}
+    ttl = getattr(settings, "TRANSLATION_CACHE_TTL", CACHE_TTL)
+    backend = _cache_backend()
+
+    pending: dict[str, str] = {}  # cache key -> source text
+    resolved: dict[str, str] = {}
+    for text in texts:
+        text = str(text or "")
+        if not text.strip():
+            continue
+        if target == "ar" and _is_arabic(text):
+            resolved[text] = text
+            continue
+        if target == "en" and not _is_arabic(text):
+            resolved[text] = text
+            continue
+        key = _cache_key(text, source, target)
+        try:
+            cached = backend.get(key)
+        except Exception:
+            cached = None
+        if cached:
+            resolved[text] = cached
+        elif not _recently_failed(text, source, target):
+            pending[key] = text
+
+    todo = list(pending.values())
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    chars = 0
+    for text in todo:
+        if current and (len(current) >= BATCH_MAX_ITEMS or chars + len(text) > BATCH_MAX_CHARS):
+            chunks.append(current)
+            current = []
+            chars = 0
+        current.append(text)
+        chars += len(text)
+    if current:
+        chunks.append(current)
+
+    for chunk in chunks:
+        for text, translated in _translate_batch_google(chunk, source, target).items():
+            if not translated or translated == text:
+                continue
+            resolved[text] = translated
+            try:
+                backend.set(_cache_key(text, source, target), translated, ttl)
+            except Exception:
+                pass
+        # Anything the batch did not return is translated one by one so a single
+        # bad entry cannot block the rest; failures are left to the caller.
+        for text in chunk:
+            if text in resolved:
+                continue
+            translated = _call_providers(text, source, target)
+            if translated and translated != text:
+                resolved[text] = translated
+                try:
+                    backend.set(_cache_key(text, source, target), translated, ttl)
+                except Exception:
+                    pass
+
+    if resolved:
+        try:
+            backend.delete(_provider_down_key())
+        except Exception:
+            pass
+    return resolved
+
+
+def _collect_json_texts(value, source: str) -> set:
+    """Texts needing translation inside an inline bilingual JSON structure."""
+    found: set = set()
+    if isinstance(value, list):
+        for item in value:
+            found |= _collect_json_texts(item, source)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str) and (key.endswith("Ar") or key.endswith("_ar")):
+                continue
+            if isinstance(item, str):
+                if not item.strip():
+                    continue
+                ar_key = next(
+                    (candidate for candidate in (key + "Ar", key + "_ar") if candidate in value),
+                    None,
+                )
+                if ar_key is None:
+                    continue
+                counterpart = value.get(ar_key)
+                counterpart = counterpart if isinstance(counterpart, str) else ""
+                if source == "ar" and not counterpart.strip() and _is_arabic(item):
+                    found.add(item)
+                elif source == "en" and not item.strip() and _is_arabic(counterpart):
+                    found.add(counterpart)
+            elif isinstance(item, (dict, list)):
+                found |= _collect_json_texts(item, source)
+    return found
+
+
+def _plain_strings(value) -> set:
+    found: set = set()
+    if isinstance(value, str):
+        if value.strip():
+            found.add(value)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _plain_strings(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            found |= _plain_strings(item)
+    return found
+
+
+def prefetch_translations(instance, directions=("ar", "en")) -> None:
+    """Populate the translation cache for every field about to be generated.
+
+    This turns a full-page save from one provider call per field into a couple
+    of batched requests. Nothing is written: the normal persist path then finds
+    its translations in the cache.
+    """
+    from .models import TRANSLATABLE_FIELDS, TRANSLATABLE_JSON_FIELDS
+
+    model_name = type(instance).__name__
+    jobs: dict[tuple[str, str], set] = {}
+
+    for en_field, ar_field in TRANSLATABLE_FIELDS.get(model_name, []):
+        en_value = str(getattr(instance, en_field, None) or "")
+        ar_value = str(getattr(instance, ar_field, None) or "")
+        if "ar" in directions and ar_value.strip() and not en_value.strip() and _is_arabic(ar_value):
+            jobs.setdefault(("ar", "en"), set()).add(ar_value)
+        if "en" in directions and en_value.strip() and not ar_value.strip() and not _is_arabic(en_value):
+            jobs.setdefault(("en", "ar"), set()).add(en_value)
+
+    for json_field in TRANSLATABLE_JSON_FIELDS.get(model_name, []):
+        ar_field = f"{json_field}_ar"
+        if hasattr(instance, ar_field):
+            en_value = getattr(instance, json_field, None)
+            ar_value = getattr(instance, ar_field, None)
+            if "ar" in directions and not en_value and ar_value:
+                jobs.setdefault(("ar", "en"), set()).update(
+                    _plain_strings(ar_value))
+            if "en" in directions and en_value and not ar_value:
+                jobs.setdefault(("en", "ar"), set()).update(
+                    _plain_strings(en_value))
+        else:
+            value = getattr(instance, json_field, None)
+            if not value:
+                continue
+            if "ar" in directions:
+                for text in _collect_json_texts(value, "ar"):
+                    jobs.setdefault(("ar", "en"), set()).add(text)
+            if "en" in directions:
+                for text in _collect_json_texts(value, "en"):
+                    jobs.setdefault(("en", "ar"), set()).add(text)
+
+    for (source, target), texts in jobs.items():
+        translate_many(sorted(texts), source, target)
+
+
 def _mark_failure(text: str, source: str, target: str) -> None:
     """Remember a failure briefly so consecutive requests don't hammer providers."""
     try:
@@ -430,6 +641,14 @@ def retranslate_object(instance, force: bool = False, force_human: bool = False,
     results: dict = {}
     db_updates: dict = {}
     registry = dict(getattr(instance, MACHINE_FLAG_FIELD, None) or {})
+
+    if not (force or force_human):
+        # Filling blanks: batch the provider calls like the save path does.
+        prefetch_translations(
+            instance,
+            directions=("ar",) if direction == "ar_to_en"
+            else ("en",) if direction == "en_to_ar" else ("ar", "en"),
+        )
 
     for en_field, ar_field in TRANSLATABLE_FIELDS.get(model_name, []):
         en_value = str(getattr(instance, en_field, None) or "")
@@ -725,6 +944,9 @@ def sync_missing_translations(instance, force: bool = False, force_human: bool =
     model_name = type(instance).__name__
     filled_en: list[str] = []
     filled_ar: list[str] = []
+
+    # One batched provider request per direction instead of one per field.
+    prefetch_translations(instance)
 
     for en_field, ar_field in TRANSLATABLE_FIELDS.get(model_name, []):
         en_value = str(getattr(instance, en_field, None) or "")
