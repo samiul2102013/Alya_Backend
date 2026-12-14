@@ -91,9 +91,38 @@ class AdminArMachineFlagMixin:
         return instance
 
     def update(self, instance, validated_data):
+        # Record which sides a human edited *before* saving: the machine flag
+        # decides later whether the Arabic may regenerate the English, and a
+        # stale flag would let the engine overwrite text a human just wrote.
+        self._mark_human_edits(instance, validated_data)
         instance = super().update(instance, validated_data)
         self._sync_translations(instance)
         return instance
+
+    def _mark_human_edits(self, instance, validated_data) -> None:
+        from .models import TRANSLATABLE_FIELDS
+        from .translation import MACHINE_FLAG_FIELD, _en_registry_key
+
+        pairs = TRANSLATABLE_FIELDS.get(type(instance).__name__, [])
+        if not pairs:
+            return
+        registry = dict(getattr(instance, MACHINE_FLAG_FIELD, None) or {})
+        changed = False
+        for en_field, ar_field in pairs:
+            for field, flag in ((en_field, _en_registry_key(en_field)), (ar_field, ar_field)):
+                if field not in validated_data:
+                    continue
+                incoming = str(validated_data.get(field) or "")
+                current = str(getattr(instance, field, None) or "")
+                if incoming == current:
+                    continue  # unchanged round-trip, keep whatever produced it
+                if registry.pop(flag, None) is not None:
+                    changed = True
+        if changed:
+            setattr(instance, MACHINE_FLAG_FIELD, registry)
+            if getattr(instance, 'pk', None):
+                type(instance).objects.filter(pk=instance.pk).update(
+                    **{MACHINE_FLAG_FIELD: registry})
 
     def _refresh_slug(self, instance) -> None:
         """Re-derive the URL slug from the translated English source.

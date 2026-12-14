@@ -781,3 +781,46 @@ class BatchTranslationTests(TestCase):
             translate_many(['نص عربي مخزن'], 'ar', 'en')
 
         self.assertEqual(batch.call_count, 1)
+
+    def test_human_english_survives_a_later_arabic_edit(self):
+        """Typing English by hand clears its machine flag, so an Arabic edit
+        cannot later wipe it."""
+        from content.admin_serializers import InitiativeAdminSerializer
+
+        def human(text, source='ar', target='en'):
+            return 'Generated English'
+
+        with mock.patch('content.translation._call_providers', side_effect=human):
+            created = InitiativeAdminSerializer(data={
+                'titleAr': FAKE_ARABIC, 'status': 'Draft',
+            })
+            created.is_valid(raise_exception=True)
+            created.save()
+        initiative = created.instance
+        self.assertTrue(is_english_machine_generated(initiative, 'title'))
+
+        # A human replaces the generated English.
+        with mock.patch('content.translation._call_providers', side_effect=human):
+            edited = InitiativeAdminSerializer(
+                initiative,
+                data={'title': 'Written by a human'},
+                partial=True,
+            )
+            edited.is_valid(raise_exception=True)
+            edited.save()
+        initiative.refresh_from_db()
+        self.assertEqual(initiative.title, 'Written by a human')
+        self.assertFalse(is_english_machine_generated(initiative, 'title'))
+
+        # Later Arabic edit must not regenerate over the human English.
+        with mock.patch('content.translation._call_providers', side_effect=human):
+            later = InitiativeAdminSerializer(
+                initiative,
+                data={'titleAr': FAKE_ARABIC_2},
+                partial=True,
+            )
+            later.is_valid(raise_exception=True)
+            later.save()
+        initiative.refresh_from_db()
+        self.assertEqual(initiative.title, 'Written by a human')
+        self.assertEqual(initiative.title_ar, FAKE_ARABIC_2)
