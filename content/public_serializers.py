@@ -7,7 +7,7 @@ from rest_framework import serializers
 
 from .models import AboutContent, Category, Consultation, ContactContent, Emirate, FooterContent, HomepageContent, Initiative, MediaItem, NewsArticle, PagePresentation, Short
 from .models import ABOUT_SECTION_KEYS, CONTACT_SECTION_KEYS, FOOTER_SECTION_KEYS, HOME_SECTION_KEYS, SHORTS_SECTION_KEYS, NEWS_SECTION_KEYS, INITIATIVES_SECTION_KEYS, CONSULTATION_SECTION_KEYS, EMIRATES_SECTION_KEYS, _canonical_visibility
-from .translation import _is_arabic, get_translated, is_english_machine_generated, is_machine_generated, persist_translation, translate_text
+from .translation import _is_arabic, get_translated, is_english_machine_generated, is_machine_generated, mirror_bilingual_json, persist_translation, translate_text
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,27 @@ def _tr(obj, en_field: str, ar_field: str) -> str:
 def _snake(name: str) -> str:
     """camelCase -> snake_case, e.g. heroTitle -> hero_title."""
     return re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
+
+
+def bilingual_list_to_english(values) -> list:
+    """English view of a single-column list: translate Arabic items, keep Latin.
+
+    Lists such as About "objectives" or page "contributors" have no separate
+    Arabic column, and the Arabic an admin typed must stay in the database. The
+    English payload is therefore translated on read instead of overwriting the
+    authored list.
+    """
+    out = []
+    for item in values or []:
+        if isinstance(item, str) and item.strip() and _is_arabic(item):
+            translated = translate_text(item, 'ar', 'en')
+            out.append(translated or item)
+        elif isinstance(item, dict):
+            mirrored, _ = mirror_bilingual_json(item, 'ar', 'en')
+            out.append(mirrored)
+        else:
+            out.append(item)
+    return out
 
 
 class ArMachineFlagMixin:
@@ -785,12 +806,16 @@ class PagePresentationSerializer(ArMachineFlagMixin, serializers.ModelSerializer
         for t in (lst or []):
             if not isinstance(t, dict): out.append(t); continue
             title=t.get('title',''); titleAr=t.get('titleAr') or t.get('title_ar') or ''
+            # Arabic-first: the English side is translated from the Arabic one.
+            if title and _is_arabic(title):
+                title=translate_text(title,'ar','en') or title
             if not titleAr and title: titleAr=translate_text(title,'en','ar')
             out.append({**t, 'titleAr': titleAr, 'title': title})
         return out
     def _translate_contributors(self, lst):
-        # Return original English list (for English locale)
-        return list(lst or [])
+        # Arabic-first: names entered in Arabic are translated for the
+        # English payload; Latin names are returned as authored.
+        return bilingual_list_to_english(lst)
 
     def _translate_contributors_ar(self, lst):
         out=[]
@@ -807,9 +832,11 @@ class PagePresentationSerializer(ArMachineFlagMixin, serializers.ModelSerializer
             if not isinstance(f, dict): out.append(f); continue
             q=f.get('question',''); qAr=f.get('questionAr') or f.get('question_ar') or ''
             a=f.get('answer',''); aAr=f.get('answerAr') or f.get('answer_ar') or ''
+            if q and _is_arabic(q): q=translate_text(q,'ar','en') or q
+            if a and _is_arabic(a): a=translate_text(a,'ar','en') or a
             if not qAr and q: qAr=translate_text(q,'en','ar')
             if not aAr and a: aAr=translate_text(a,'en','ar')
-            out.append({**f, 'questionAr': qAr, 'answerAr': aAr})
+            out.append({**f, 'questionAr': qAr, 'answerAr': aAr, 'question': q, 'answer': a})
         return out
 
     def get_topics(self, obj):
@@ -1126,7 +1153,7 @@ class AboutContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
     ourObjectiveAr = serializers.SerializerMethodField()
     ourObjectiveText = serializers.CharField(source='our_objective_text', read_only=True)
     ourObjectiveTextAr = serializers.SerializerMethodField()
-    objectives = serializers.JSONField(read_only=True)
+    objectives = serializers.SerializerMethodField()
     objectivesAr = serializers.SerializerMethodField()
     whatWeOffer = serializers.CharField(source='what_we_offer', read_only=True)
     whatWeOfferAr = serializers.SerializerMethodField()
@@ -1144,13 +1171,13 @@ class AboutContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
     whyChooseAr = serializers.SerializerMethodField()
     whyChooseText = serializers.CharField(source='why_choose_text', read_only=True)
     whyChooseTextAr = serializers.SerializerMethodField()
-    whyValues = serializers.JSONField(read_only=True)
+    whyValues = serializers.SerializerMethodField()
     whyValuesAr = serializers.SerializerMethodField()
     coreValues = serializers.CharField(source='core_values', read_only=True)
     coreValuesAr = serializers.SerializerMethodField()
     coreValuesText = serializers.CharField(source='core_values_text', read_only=True)
     coreValuesTextAr = serializers.SerializerMethodField()
-    coreValueList = serializers.JSONField(read_only=True)
+    coreValueList = serializers.SerializerMethodField()
     coreValueListAr = serializers.SerializerMethodField()
     heroImage = serializers.CharField(source='hero_image', read_only=True)
     heroImageAlt = serializers.CharField(source='hero_image_alt', read_only=True)
@@ -1175,13 +1202,22 @@ class AboutContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
     def get_coreValuesAr(self, obj): return _tr(obj, 'core_values', 'core_values_ar')
     def get_coreValuesTextAr(self, obj): return _tr(obj, 'core_values_text', 'core_values_text_ar')
 
+    def get_objectives(self, obj):
+        return bilingual_list_to_english(obj.objectives)
+
     def get_objectivesAr(self, obj):
         vals = obj.objectives or []
         return [translate_text(v, 'en', 'ar') if v and not any('\u0600' <= c <= '\u06FF' for c in v) else v for v in vals]
 
+    def get_whyValues(self, obj):
+        return bilingual_list_to_english(obj.why_values)
+
     def get_whyValuesAr(self, obj):
         vals = obj.why_values or []
         return [translate_text(v, 'en', 'ar') if v and not any('\u0600' <= c <= '\u06FF' for c in v) else v for v in vals]
+
+    def get_coreValueList(self, obj):
+        return bilingual_list_to_english(obj.core_value_list)
 
     def get_coreValueListAr(self, obj):
         vals = obj.core_value_list or []

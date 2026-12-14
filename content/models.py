@@ -1381,17 +1381,18 @@ def changed_translatable_fields(instance, old_instance):
 TRANSLATABLE_JSON_FIELDS = {
     'Initiative': ['objectives', 'benefits', 'basic_information', 'contact'],
     'Consultation': ['objectives', 'what_you_will_learn', 'who_should_attend'],
-    'AboutContent': ['objectives', 'why_values', 'core_value_list'],
+    'AboutContent': ['objectives', 'why_values', 'core_value_list', 'offerings', 'impact'],
     'PagePresentation': ['shorts_topics', 'shorts_faqs', 'initiatives_topics',
                          'initiatives_faqs', 'consultation_topics', 'consultation_faqs',
-                         'emirates_topics', 'emirates_faqs', 'news_topics', 'news_faqs'],
+                         'emirates_topics', 'emirates_faqs', 'news_topics', 'news_faqs',
+                         'shorts_cta'],
     'HomepageContent': ['stats', 'hero_floating_cards'],
     'Short': ['key_topics'],
     'NewsArticle': [],
     'Emirate': [],
     'Category': [],
-    'ContactContent': [],
-    'FooterContent': [],
+    'ContactContent': ['address_lines', 'hours_lines', 'inquiries_lines', 'support_lines'],
+    'FooterContent': ['quick_links', 'resource_links'],
 }
 
 

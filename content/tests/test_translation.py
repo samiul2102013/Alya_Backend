@@ -17,7 +17,7 @@ from unittest import mock
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 
-from content.models import AboutContent, Category, FooterContent, HomepageContent, Initiative, NewsArticle, Short
+from content.models import (AboutContent, Category, ContactContent, FooterContent, HomepageContent, Initiative, NewsArticle, PagePresentation, Short)
 from content.translation import (
     clear_provider_down_marker,
     clear_failure_marker,
@@ -619,3 +619,93 @@ class ArabicFirstContentTests(TestCase):
         self.assertTrue(card['label'].startswith('EN['))
         self.assertTrue(card['sublabel'].startswith('EN['))
         self.assertEqual(card['labelAr'], FAKE_ARABIC)
+
+    def test_about_single_column_lists_get_english(self):
+        """About objectives/core values have no Arabic column: English on read."""
+        from content.public_serializers import AboutContentSerializer
+
+        about = AboutContent.objects.create(
+            objectives=[FAKE_ARABIC, FAKE_ARABIC_2],
+            why_values=[FAKE_ARABIC],
+            core_value_list=[FAKE_ARABIC_2],
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = AboutContentSerializer(about).data
+
+        self.assertTrue(data['objectives'][0].startswith('EN['))
+        self.assertTrue(data['whyValues'][0].startswith('EN['))
+        self.assertTrue(data['coreValueList'][0].startswith('EN['))
+
+        # The authored Arabic list is preserved in the database.
+        about.refresh_from_db()
+        self.assertEqual(about.objectives, [FAKE_ARABIC, FAKE_ARABIC_2])
+
+    def test_about_bilingual_dicts_get_english(self):
+        from content.public_serializers import AboutContentSerializer
+
+        about = AboutContent.objects.create(
+            offerings=[{'title': '', 'titleAr': FAKE_ARABIC, 'desc': '', 'descAr': FAKE_ARABIC_2}],
+            impact=[{'label': '', 'labelAr': FAKE_ARABIC, 'value': '', 'valueAr': FAKE_ARABIC_2}],
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = AboutContentSerializer(about).data
+
+        self.assertTrue(data['offerings'][0]['title'].startswith('EN['))
+        self.assertTrue(data['offerings'][0]['desc'].startswith('EN['))
+        self.assertTrue(data['impact'][0]['label'].startswith('EN['))
+        self.assertEqual(data['offerings'][0]['titleAr'], FAKE_ARABIC)
+
+    def test_footer_links_get_english(self):
+        from content.public_serializers import FooterContentSerializer
+
+        footer = FooterContent.objects.create(
+            quick_links=[{'label': '', 'labelAr': FAKE_ARABIC, 'href': '/news'}],
+            resource_links=[{'label': '', 'labelAr': FAKE_ARABIC_2, 'href': '/about'}],
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = FooterContentSerializer(footer).data
+
+        self.assertTrue(data['quickLinks'][0]['label'].startswith('EN['))
+        self.assertTrue(data['resourceLinks'][0]['label'].startswith('EN['))
+        self.assertEqual(data['quickLinks'][0]['href'], '/news')
+
+    def test_contact_line_columns_get_english(self):
+        from content.public_serializers import ContactContentSerializer
+
+        contact = ContactContent.objects.create(
+            address_lines=[],
+            address_lines_ar=[FAKE_ARABIC, FAKE_ARABIC_2],
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = ContactContentSerializer(contact).data
+
+        self.assertTrue(data['addressLines'][0].startswith('EN['))
+        contact.refresh_from_db()
+        self.assertEqual(contact.address_lines_ar, [FAKE_ARABIC, FAKE_ARABIC_2])
+
+    def test_page_topics_and_faqs_get_english(self):
+        from content.public_serializers import PagePresentationSerializer
+
+        page = PagePresentation.objects.create(
+            key='shorts',
+            shorts_topics=[{'title': FAKE_ARABIC}],
+            shorts_faqs=[{'question': FAKE_ARABIC, 'answer': FAKE_ARABIC_2}],
+            shorts_contributors=[FAKE_ARABIC],
+        )
+        with mock.patch(
+            'content.translation._call_providers', side_effect=self._fake_en
+        ):
+            data = PagePresentationSerializer(page).data
+
+        self.assertTrue(data['topics'][0]['title'].startswith('EN['))
+        self.assertTrue(data['faqs'][0]['question'].startswith('EN['))
+        self.assertTrue(data['faqs'][0]['answer'].startswith('EN['))
+        self.assertTrue(data['contributors'][0].startswith('EN['))
