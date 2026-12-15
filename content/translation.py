@@ -311,6 +311,15 @@ def _plain_strings(value) -> set:
     return found
 
 
+def _list_has_text(items) -> bool:
+    """True when a JSON list contains at least one non-blank value.
+
+    The admin forms can save placeholder rows like ``[""]``; treat those as
+    blank so the authored side still generates the other language.
+    """
+    return bool(_plain_strings(items))
+
+
 def prefetch_translations(instance, directions=("ar", "en")) -> None:
     """Populate the translation cache for every field about to be generated.
 
@@ -336,10 +345,10 @@ def prefetch_translations(instance, directions=("ar", "en")) -> None:
         if hasattr(instance, ar_field):
             en_value = getattr(instance, json_field, None)
             ar_value = getattr(instance, ar_field, None)
-            if "ar" in directions and not en_value and ar_value:
+            if "ar" in directions and not _list_has_text(en_value) and _list_has_text(ar_value):
                 jobs.setdefault(("ar", "en"), set()).update(
                     _plain_strings(ar_value))
-            if "en" in directions and en_value and not ar_value:
+            if "en" in directions and _list_has_text(en_value) and not _list_has_text(ar_value):
                 jobs.setdefault(("en", "ar"), set()).update(
                     _plain_strings(en_value))
         else:
@@ -891,13 +900,13 @@ def _sync_json_pair(instance, en_field: str, ar_field: str, source: str | None =
     fill_en = source in (None, "ar")
     fill_ar = source in (None, "en")
 
-    if fill_en and not en_value and ar_value:
+    if fill_en and not _list_has_text(en_value) and _list_has_text(ar_value):
         translated, changed = _translate_list_items(ar_value, "ar", "en")
         if changed:
             db_updates[en_field] = translated
             setattr(instance, en_field, translated)
 
-    if fill_ar and en_value and not ar_value:
+    if fill_ar and _list_has_text(en_value) and not _list_has_text(ar_value):
         translated, changed = _translate_list_items(en_value, "en", "ar")
         if changed:
             db_updates[ar_field] = translated
