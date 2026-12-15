@@ -1020,6 +1020,8 @@ class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer)
     initiativesSubtitleAr = serializers.CharField(source='initiatives_subtitle_ar', read_only=True)
     initiativesCtaLabel = serializers.CharField(source='initiatives_cta_label', read_only=True)
     initiativesCtaLabelAr = serializers.CharField(source='initiatives_cta_label_ar', read_only=True)
+    initiativesSecondaryCtaLabel = serializers.CharField(source='initiatives_secondary_cta_label', read_only=True)
+    initiativesSecondaryCtaLabelAr = serializers.CharField(source='initiatives_secondary_cta_label_ar', read_only=True)
 
     # Consultations
     consultationsTitle = serializers.CharField(source='consultations_title', read_only=True)
@@ -1081,7 +1083,7 @@ class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer)
             for k in ['newsTitle', 'newsTitleAr', 'newsSubtitle', 'newsSubtitleAr', 'newsCtaLabel', 'newsCtaLabelAr']:
                 data[k] = ''
         if not vis.get('initiatives', True):
-            for k in ['initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr', 'initiativesCtaLabel', 'initiativesCtaLabelAr']:
+            for k in ['initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr', 'initiativesCtaLabel', 'initiativesCtaLabelAr', 'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr']:
                 data[k] = ''
         if not vis.get('consultations', True):
             for k in ['consultationsTitle', 'consultationsTitleAr', 'consultationsSubtitle', 'consultationsSubtitleAr',
@@ -1114,6 +1116,7 @@ class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer)
                   'newsCtaLabel', 'newsCtaLabelAr',
                   'initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr',
                   'initiativesCtaLabel', 'initiativesCtaLabelAr',
+                  'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr',
                   'consultationsTitle', 'consultationsTitleAr', 'consultationsSubtitle', 'consultationsSubtitleAr',
                   'consultationsCtaLabel', 'consultationsCtaLabelAr',
                   'consultationsFreeTab', 'consultationsFreeTabAr', 'consultationsPaidTab', 'consultationsPaidTabAr',

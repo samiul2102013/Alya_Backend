@@ -3,7 +3,7 @@ import re
 
 from rest_framework import serializers
 
-from .enums import ShortCategory
+from .enums import ShortCategory, Source
 from .models import AboutContent, Category, Consultation, ContactContent, Emirate, FooterContent, HomepageContent, Initiative, MediaItem, NewsArticle, PagePresentation, Short
 from .models import ABOUT_SECTION_KEYS, CONTACT_SECTION_KEYS, FOOTER_SECTION_KEYS, HOME_SECTION_KEYS, SHORTS_SECTION_KEYS, NEWS_SECTION_KEYS, INITIATIVES_SECTION_KEYS, CONSULTATION_SECTION_KEYS, EMIRATES_SECTION_KEYS, _canonical_visibility
 from .translation import is_english_machine_generated, is_machine_generated
@@ -236,6 +236,9 @@ class NewsAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
     publishedDate = serializers.DateField(source='published_date', required=False, allow_null=True)
     updatedDate = serializers.DateField(source='updated_date', required=False, allow_null=True)
     shareUrl = serializers.CharField(source='share_url', required=False, allow_blank=True)
+    # The admin Source dropdown starts empty on a new article; treat blank as
+    # the model default instead of rejecting it as an invalid choice.
+    source = serializers.ChoiceField(choices=Source.choices, required=False, allow_blank=True, allow_null=True)
     showArticleInfo = serializers.BooleanField(source='show_article_info', required=False)
     showRelatedResources = serializers.BooleanField(source='show_related_resources', required=False)
     showShare = serializers.BooleanField(source='show_share', required=False)
@@ -267,6 +270,11 @@ class NewsAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerializer):
         #   Published (and left alone afterwards);
         # - updated_date is stamped on every save.
         from django.utils import timezone
+
+        if 'source' in attrs and not attrs['source']:
+            attrs['source'] = getattr(self.instance, 'source', None) or Source.GOVERNMENT
+        if not self.instance and not attrs.get('source'):
+            attrs['source'] = Source.GOVERNMENT
 
         status_value = attrs.get('status')
         if status_value and status_value.lower() == 'published':
@@ -561,6 +569,8 @@ class HomepageContentAdminSerializer(AdminArMachineFlagMixin, serializers.ModelS
     initiativesSubtitleAr = serializers.CharField(source='initiatives_subtitle_ar', required=False, allow_blank=True)
     initiativesCtaLabel = serializers.CharField(source='initiatives_cta_label', required=False, allow_blank=True)
     initiativesCtaLabelAr = serializers.CharField(source='initiatives_cta_label_ar', required=False, allow_blank=True)
+    initiativesSecondaryCtaLabel = serializers.CharField(source='initiatives_secondary_cta_label', required=False, allow_blank=True)
+    initiativesSecondaryCtaLabelAr = serializers.CharField(source='initiatives_secondary_cta_label_ar', required=False, allow_blank=True)
 
     # Consultations
     consultationsTitle = serializers.CharField(source='consultations_title', required=False, allow_blank=True)
@@ -616,6 +626,7 @@ class HomepageContentAdminSerializer(AdminArMachineFlagMixin, serializers.ModelS
                   'newsCtaLabel', 'newsCtaLabelAr',
                   'initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr',
                   'initiativesCtaLabel', 'initiativesCtaLabelAr',
+                  'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr',
                   'consultationsTitle', 'consultationsTitleAr', 'consultationsSubtitle', 'consultationsSubtitleAr',
                   'consultationsCtaLabel', 'consultationsCtaLabelAr',
                   'consultationsFreeTab', 'consultationsFreeTabAr', 'consultationsPaidTab', 'consultationsPaidTabAr',

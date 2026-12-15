@@ -763,6 +763,8 @@ class HomepageContent(TranslatableModel, TimeStampedModel):
     initiatives_subtitle_ar = models.TextField('Initiatives Subtitle (Arabic)', blank=True)
     initiatives_cta_label = models.CharField('Initiatives CTA Label', max_length=150, blank=True)
     initiatives_cta_label_ar = models.CharField('Initiatives CTA Label (Arabic)', max_length=150, blank=True)
+    initiatives_secondary_cta_label = models.CharField('Initiatives Secondary CTA Label', max_length=150, blank=True)
+    initiatives_secondary_cta_label_ar = models.CharField('Initiatives Secondary CTA Label (Arabic)', max_length=150, blank=True)
 
     # --- Consultations Section Header ---
     consultations_title = models.CharField('Consultations Title', max_length=300, blank=True)
@@ -1279,6 +1281,7 @@ TRANSLATABLE_FIELDS = {
         ('initiatives_title', 'initiatives_title_ar'),
         ('initiatives_subtitle', 'initiatives_subtitle_ar'),
         ('initiatives_cta_label', 'initiatives_cta_label_ar'),
+        ('initiatives_secondary_cta_label', 'initiatives_secondary_cta_label_ar'),
         ('consultations_title', 'consultations_title_ar'),
         ('consultations_subtitle', 'consultations_subtitle_ar'),
         ('consultations_cta_label', 'consultations_cta_label_ar'),
