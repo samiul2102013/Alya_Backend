@@ -19,6 +19,16 @@ echo "Database Ready"
 
 mkdir -p logs staticfiles media
 
+# Celery worker/beat containers depend on the django service being healthy, so
+# migrations, static collection and seeding have already run there. Skip the
+# setup work for them so restarts are instant and don't contend on the DB.
+case "$1" in
+  celery)
+    echo "Starting server..."
+    exec "$@"
+    ;;
+esac
+
 echo "Running migrations..."
 python manage.py migrate --noinput
 
