@@ -318,7 +318,7 @@ class InitiativeAdminSerializer(AdminArMachineFlagMixin, serializers.ModelSerial
         fields = ['id', 'slug', 'title', 'titleAr', 'subtitle', 'subtitleAr', 'category', 'emirates',
                   'description', 'descriptionAr', 'purpose', 'purposeAr', 'objectives', 'objectivesAr', 'basicInformation', 'basicInformationAr', 'supportOffered',
                   'benefits', 'benefitsAr', 'startDate', 'endDate', 'coverImage', 'badge', 'badgeAr', 'contact', 'contactAr',
-                  'officialWebsiteUrl', 'websiteButtonLabel', 'websiteButtonLabelAr', 'shareUrl', 'isFeatured', 'isListed',
+                  'officialWebsiteUrl', 'websiteButtonLabel', 'websiteButtonLabelAr', 'shareUrl', 'isFeatured', 'isListed', 'stage',
                   'showAbout', 'showSupportOffered',
                   'showBenefits', 'showApplicationForm', 'status']
         read_only_fields = ['id', 'slug']
@@ -571,6 +571,10 @@ class HomepageContentAdminSerializer(AdminArMachineFlagMixin, serializers.ModelS
     initiativesCtaLabelAr = serializers.CharField(source='initiatives_cta_label_ar', required=False, allow_blank=True)
     initiativesSecondaryCtaLabel = serializers.CharField(source='initiatives_secondary_cta_label', required=False, allow_blank=True)
     initiativesSecondaryCtaLabelAr = serializers.CharField(source='initiatives_secondary_cta_label_ar', required=False, allow_blank=True)
+    ongoingInitiativesTitle = serializers.CharField(source='ongoing_initiatives_title', required=False, allow_blank=True)
+    ongoingInitiativesTitleAr = serializers.CharField(source='ongoing_initiatives_title_ar', required=False, allow_blank=True)
+    ongoingInitiativesSubtitle = serializers.CharField(source='ongoing_initiatives_subtitle', required=False, allow_blank=True)
+    ongoingInitiativesSubtitleAr = serializers.CharField(source='ongoing_initiatives_subtitle_ar', required=False, allow_blank=True)
 
     # Consultations
     consultationsTitle = serializers.CharField(source='consultations_title', required=False, allow_blank=True)
@@ -627,6 +631,8 @@ class HomepageContentAdminSerializer(AdminArMachineFlagMixin, serializers.ModelS
                   'initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr',
                   'initiativesCtaLabel', 'initiativesCtaLabelAr',
                   'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr',
+                  'ongoingInitiativesTitle', 'ongoingInitiativesTitleAr',
+                  'ongoingInitiativesSubtitle', 'ongoingInitiativesSubtitleAr',
                   'consultationsTitle', 'consultationsTitleAr', 'consultationsSubtitle', 'consultationsSubtitleAr',
                   'consultationsCtaLabel', 'consultationsCtaLabelAr',
                   'consultationsFreeTab', 'consultationsFreeTabAr', 'consultationsPaidTab', 'consultationsPaidTabAr',

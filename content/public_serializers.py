@@ -415,7 +415,7 @@ class InitiativeListSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
         model = Initiative
         fields = ['id', 'slug', 'title', 'titleAr', 'subtitle', 'subtitleAr', 'category', 'emirates',
                   'startDate', 'endDate', 'coverImage', 'badge', 'badgeAr', 'officialWebsiteUrl', 'websiteButtonLabel', 'websiteButtonLabelAr', 'shareUrl',
-                  'isFeatured', 'isListed', 'status']
+                  'isFeatured', 'isListed', 'stage', 'status']
 
 
 class InitiativeDetailSerializer(InitiativeListSerializer):
@@ -730,7 +730,7 @@ class EmirateDetailSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
 
     def get_initiatives(self, obj):
         qs = Initiative.objects.filter(
-            Q(emirates=obj.emirates_name) | Q(emirates=obj.slug),
+            Q(emirates=obj.emirates_name) | Q(emirates=obj.slug) | Q(emirates='all'),
             status='Published',
             is_listed=True,
         )
@@ -1022,6 +1022,10 @@ class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer)
     initiativesCtaLabelAr = serializers.CharField(source='initiatives_cta_label_ar', read_only=True)
     initiativesSecondaryCtaLabel = serializers.CharField(source='initiatives_secondary_cta_label', read_only=True)
     initiativesSecondaryCtaLabelAr = serializers.CharField(source='initiatives_secondary_cta_label_ar', read_only=True)
+    ongoingInitiativesTitle = serializers.CharField(source='ongoing_initiatives_title', read_only=True)
+    ongoingInitiativesTitleAr = serializers.CharField(source='ongoing_initiatives_title_ar', read_only=True)
+    ongoingInitiativesSubtitle = serializers.CharField(source='ongoing_initiatives_subtitle', read_only=True)
+    ongoingInitiativesSubtitleAr = serializers.CharField(source='ongoing_initiatives_subtitle_ar', read_only=True)
 
     # Consultations
     consultationsTitle = serializers.CharField(source='consultations_title', read_only=True)
@@ -1083,7 +1087,7 @@ class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer)
             for k in ['newsTitle', 'newsTitleAr', 'newsSubtitle', 'newsSubtitleAr', 'newsCtaLabel', 'newsCtaLabelAr']:
                 data[k] = ''
         if not vis.get('initiatives', True):
-            for k in ['initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr', 'initiativesCtaLabel', 'initiativesCtaLabelAr', 'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr']:
+            for k in ['initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr', 'initiativesCtaLabel', 'initiativesCtaLabelAr', 'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr', 'ongoingInitiativesTitle', 'ongoingInitiativesTitleAr', 'ongoingInitiativesSubtitle', 'ongoingInitiativesSubtitleAr']:
                 data[k] = ''
         if not vis.get('consultations', True):
             for k in ['consultationsTitle', 'consultationsTitleAr', 'consultationsSubtitle', 'consultationsSubtitleAr',
@@ -1117,6 +1121,8 @@ class HomepageContentSerializer(ArMachineFlagMixin, serializers.ModelSerializer)
                   'initiativesTitle', 'initiativesTitleAr', 'initiativesSubtitle', 'initiativesSubtitleAr',
                   'initiativesCtaLabel', 'initiativesCtaLabelAr',
                   'initiativesSecondaryCtaLabel', 'initiativesSecondaryCtaLabelAr',
+                  'ongoingInitiativesTitle', 'ongoingInitiativesTitleAr',
+                  'ongoingInitiativesSubtitle', 'ongoingInitiativesSubtitleAr',
                   'consultationsTitle', 'consultationsTitleAr', 'consultationsSubtitle', 'consultationsSubtitleAr',
                   'consultationsCtaLabel', 'consultationsCtaLabelAr',
                   'consultationsFreeTab', 'consultationsFreeTabAr', 'consultationsPaidTab', 'consultationsPaidTabAr',

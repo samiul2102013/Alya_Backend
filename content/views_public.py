@@ -162,7 +162,7 @@ class InitiativePublicList(generics.ListAPIView):
         search = params.get('search', '').strip()
 
         if emirate:
-            qs = qs.filter(emirates__iexact=emirate)
+            qs = qs.filter(Q(emirates__iexact=emirate) | Q(emirates__iexact='all'))
         if featured == '1':
             qs = qs.filter(is_featured=True)
         elif featured == '0':

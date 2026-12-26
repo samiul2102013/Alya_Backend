@@ -5,6 +5,7 @@ from django.db import models
 
 from .enums import (
     Emirates,
+    InitiativeStage,
     Language,
     MaritalStage,
     MediaCategory,
@@ -189,6 +190,7 @@ class Initiative(TranslatableModel, TimeStampedModel):
 
     is_featured = models.BooleanField('Featured on Home Page', default=False, help_text='If checked, this initiative is shown on the user panel (single featured). Only visible when status is Published.')
     is_listed = models.BooleanField('Show on Initiatives Listing', default=True, help_text='Show this initiative in the public /initiatives list. Featured initiatives are always listed. Only Published and listed items appear publicly.')
+    stage = models.CharField('Initiative Stage', max_length=20, choices=InitiativeStage.choices, default=InitiativeStage.ONGOING, help_text='Controls which homepage section the initiative appears under: Coming Soon or Ongoing.')
 
     show_about = models.BooleanField('Show About', default=True, help_text='When disabled, public API omits description, descriptionAr, purpose, purposeAr, objectives and objectivesAr and the detail page hides the About block.')
     show_support_offered = models.BooleanField('Show Support Offered', default=True, help_text='When disabled, public API returns empty supportOffered and the detail page hides the Support Offered block.')
@@ -765,6 +767,10 @@ class HomepageContent(TranslatableModel, TimeStampedModel):
     initiatives_cta_label_ar = models.CharField('Initiatives CTA Label (Arabic)', max_length=150, blank=True)
     initiatives_secondary_cta_label = models.CharField('Initiatives Secondary CTA Label', max_length=150, blank=True)
     initiatives_secondary_cta_label_ar = models.CharField('Initiatives Secondary CTA Label (Arabic)', max_length=150, blank=True)
+    ongoing_initiatives_title = models.CharField('Ongoing Initiatives Title', max_length=300, blank=True)
+    ongoing_initiatives_title_ar = models.CharField('Ongoing Initiatives Title (Arabic)', max_length=300, blank=True)
+    ongoing_initiatives_subtitle = models.TextField('Ongoing Initiatives Subtitle', blank=True)
+    ongoing_initiatives_subtitle_ar = models.TextField('Ongoing Initiatives Subtitle (Arabic)', blank=True)
 
     # --- Consultations Section Header ---
     consultations_title = models.CharField('Consultations Title', max_length=300, blank=True)
@@ -1282,6 +1288,8 @@ TRANSLATABLE_FIELDS = {
         ('initiatives_subtitle', 'initiatives_subtitle_ar'),
         ('initiatives_cta_label', 'initiatives_cta_label_ar'),
         ('initiatives_secondary_cta_label', 'initiatives_secondary_cta_label_ar'),
+        ('ongoing_initiatives_title', 'ongoing_initiatives_title_ar'),
+        ('ongoing_initiatives_subtitle', 'ongoing_initiatives_subtitle_ar'),
         ('consultations_title', 'consultations_title_ar'),
         ('consultations_subtitle', 'consultations_subtitle_ar'),
         ('consultations_cta_label', 'consultations_cta_label_ar'),

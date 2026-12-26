@@ -14,6 +14,7 @@ class Language(models.TextChoices):
 
 
 class Emirates(models.TextChoices):
+    ALL_EMIRATES = 'all', 'All Emirates'
     ABU_DHABI = 'abudhabi', 'Abu Dhabi'
     DUBAI = 'dubai', 'Dubai'
     SHARJAH = 'sharjah', 'Sharjah'
@@ -21,6 +22,11 @@ class Emirates(models.TextChoices):
     RAS_AL_KHAIMAH = 'rasalkhaimah', 'Ras Al Khaimah'
     FUJAIRAH = 'fujairah', 'Fujairah'
     UMM_AL_QUWAIN = 'ummAlquwain', 'Umm Al-Quwain'
+
+
+class InitiativeStage(models.TextChoices):
+    ONGOING = 'ongoing', 'Ongoing'
+    COMING_SOON = 'coming_soon', 'Coming Soon'
 
 
 class MaritalStage(models.TextChoices):
