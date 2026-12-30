@@ -8,6 +8,7 @@ from rest_framework import serializers
 from .models import AboutContent, Category, Consultation, ContactContent, Emirate, FooterContent, HomepageContent, Initiative, MediaItem, NewsArticle, PagePresentation, Short
 from .models import ABOUT_SECTION_KEYS, CONTACT_SECTION_KEYS, FOOTER_SECTION_KEYS, HOME_SECTION_KEYS, SHORTS_SECTION_KEYS, NEWS_SECTION_KEYS, INITIATIVES_SECTION_KEYS, CONSULTATION_SECTION_KEYS, EMIRATES_SECTION_KEYS, _canonical_visibility
 from .translation import _is_arabic, get_translated, is_english_machine_generated, is_machine_generated, mirror_bilingual_json, persist_translation, translate_text
+from .utils import emirate_filter_q
 
 logger = logging.getLogger(__name__)
 
@@ -730,7 +731,7 @@ class EmirateDetailSerializer(ArMachineFlagMixin, serializers.ModelSerializer):
 
     def get_initiatives(self, obj):
         qs = Initiative.objects.filter(
-            Q(emirates=obj.emirates_name) | Q(emirates=obj.slug) | Q(emirates='all'),
+            emirate_filter_q(obj.emirates_name) | emirate_filter_q(obj.slug),
             status='Published',
             is_listed=True,
         )

@@ -8,6 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import AboutContent, Category, Consultation, ContactContent, Emirate, FooterContent, HomepageContent, Initiative, MediaItem, NewsArticle, PagePresentation, Short
+from .utils import emirate_filter_q
 from .public_serializers import (
     AboutContentSerializer,
     CategorySerializer,
@@ -117,7 +118,7 @@ class NewsPublicList(generics.ListAPIView):
 
         emirate = params.get('emirate', '').strip()
         if emirate:
-            qs = qs.filter(emirates__iexact=emirate)
+            qs = qs.filter(emirate_filter_q(emirate))
 
         date = params.get('date', '').strip()
         if date in ('week', 'month', 'year'):
@@ -162,7 +163,7 @@ class InitiativePublicList(generics.ListAPIView):
         search = params.get('search', '').strip()
 
         if emirate:
-            qs = qs.filter(Q(emirates__iexact=emirate) | Q(emirates__iexact='all'))
+            qs = qs.filter(emirate_filter_q(emirate))
         if featured == '1':
             qs = qs.filter(is_featured=True)
         elif featured == '0':
@@ -250,7 +251,7 @@ class ConsultationPublicList(generics.ListAPIView):
 
         emirate = params.get('emirate', '').strip()
         if emirate:
-            qs = qs.filter(emirates__iexact=emirate)
+            qs = qs.filter(emirate_filter_q(emirate))
 
         session_type = params.get('session_type', '').strip()
         if session_type:
